@@ -21,10 +21,11 @@ package se.inera.intyg.intygstjanst.application.certificate;
 import static se.inera.intyg.intygstjanst.infrastructure.logging.LogMarkers.VALIDATION;
 
 import java.util.Optional;
+import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.w3.wsaddressing10.AttributedURIType;
 import se.inera.ifv.insuranceprocess.healthreporting.medcertqa.v1.LakarutlatandeEnkelType;
@@ -39,11 +40,10 @@ import se.inera.intyg.common.support.model.CertificateState;
 import se.inera.intyg.common.support.validate.CertificateValidationException;
 import se.inera.intyg.intygstjanst.application.certificate.service.CertificateSenderService;
 import se.inera.intyg.intygstjanst.application.certificate.service.CertificateService;
-import se.inera.intyg.intygstjanst.application.certificate.service.StatisticsService;
+import se.inera.intyg.intygstjanst.application.certificate.service.RevocationForwardingPolicy;
 import se.inera.intyg.intygstjanst.application.certificate.validator.RevokeRequestValidator;
 import se.inera.intyg.intygstjanst.application.exception.SubsystemCallException;
 import se.inera.intyg.intygstjanst.application.exception.TestCertificateException;
-import se.inera.intyg.intygstjanst.application.recipient.RecipientService;
 import se.inera.intyg.intygstjanst.application.sickleave.services.SjukfallCertificateService;
 import se.inera.intyg.intygstjanst.infrastructure.logging.HashUtility;
 import se.inera.intyg.intygstjanst.infrastructure.logging.MdcLogConstants;
@@ -53,25 +53,25 @@ import se.inera.intyg.intygstjanst.infrastructure.persistence.model.dao.Certific
 import se.inera.intyg.intygstjanst.infrastructure.persistence.model.dao.CertificateStateHistoryEntry;
 import se.inera.intyg.schemas.contract.Personnummer;
 
+@Service
+@RequiredArgsConstructor
 public class RevokeMedicalCertificateResponderImpl
     implements RevokeMedicalCertificateResponderInterface {
 
   private static final Logger LOGGER =
       LoggerFactory.getLogger(RevokeMedicalCertificateResponderImpl.class);
 
-  @Autowired private CertificateService certificateService;
+  private final CertificateService certificateService;
 
-  @Autowired private CertificateSenderService senderService;
+  private final CertificateSenderService senderService;
 
-  @Autowired private MonitoringLogService monitoringLogService;
+  private final MonitoringLogService monitoringLogService;
 
-  @Autowired protected StatisticsService statisticsService;
+  private final SjukfallCertificateService sjukfallCertificateService;
 
-  @Autowired protected SjukfallCertificateService sjukfallCertificateService;
+  private final RevocationForwardingPolicy revocationForwardingPolicy;
 
-  @Autowired private RecipientService recipientService;
-
-  @Autowired private HashUtility hashUtility;
+  private final HashUtility hashUtility;
 
   @Transactional
   @Override
@@ -95,15 +95,23 @@ public class RevokeMedicalCertificateResponderImpl
           certificateService.revokeCertificate(personnummer.orElse(null), certId);
 
       if (!certificate.isTestCertificate()) {
-        certificate.getStates().stream()
-            .filter(entry -> CertificateState.SENT.equals(entry.getState()))
-            .map(CertificateStateHistoryEntry::getTarget)
-            .distinct()
-            .filter(this::shallRevokeBeSentToRecipient)
-            .forEach(
-                recipient ->
-                    senderService.sendCertificateRevocation(
-                        certificate, recipient, request.getRevoke()));
+        if (revocationForwardingPolicy.isForwardingSuppressed(
+            certificate.getType(), certificate.getTypeVersion())) {
+          LOGGER.info(
+              "Revocation of certificate '{}' of type '{}' version '{}' is not forwarded to recipients",
+              certificate.getId(),
+              certificate.getType(),
+              certificate.getTypeVersion());
+        } else {
+          certificate.getStates().stream()
+              .filter(entry -> CertificateState.SENT.equals(entry.getState()))
+              .map(CertificateStateHistoryEntry::getTarget)
+              .distinct()
+              .forEach(
+                  recipient ->
+                      senderService.sendCertificateRevocation(
+                          certificate, recipient, request.getRevoke()));
+        }
       }
 
       certificateService.revokeCertificateForStatistics(certificate);
@@ -170,10 +178,6 @@ public class RevokeMedicalCertificateResponderImpl
 
     response.setResult(ResultOfCallUtil.okResult());
     return response;
-  }
-
-  private boolean shallRevokeBeSentToRecipient(String recipient) {
-    return !recipient.equals(recipientService.getPrimaryRecipientFkassa().getId());
   }
 
   protected String safeGetCertificateId(RevokeMedicalCertificateRequestType request) {

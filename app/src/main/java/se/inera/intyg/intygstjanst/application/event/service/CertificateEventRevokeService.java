@@ -21,6 +21,8 @@ package se.inera.intyg.intygstjanst.application.event.service;
 import jakarta.xml.ws.soap.SOAPFaultException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import se.inera.intyg.common.support.xml.XmlMarshallerHelper;
+import se.inera.intyg.intygstjanst.application.certificate.service.RevocationForwardingPolicy;
 import se.inera.intyg.intygstjanst.application.event.dto.StaffDTO;
 import se.inera.intyg.intygstjanst.application.event.dto.UnitDTO;
 import se.inera.intyg.intygstjanst.application.exception.RecipientUnknownException;
@@ -30,6 +32,7 @@ import se.inera.intyg.intygstjanst.application.sickleave.dto.PersonIdTypeDTO;
 import se.inera.intyg.intygstjanst.infrastructure.csintegration.dto.GetCertificateXmlResponse;
 import se.inera.intyg.intygstjanst.infrastructure.logging.MonitoringLogService;
 import se.inera.intyg.intygstjanst.infrastructure.soap.SoapIntegrationService;
+import se.riv.clinicalprocess.healthcond.certificate.registerCertificate.v3.RegisterCertificateType;
 import se.riv.clinicalprocess.healthcond.certificate.revokeCertificate.v2.RevokeCertificateResponseType;
 import se.riv.clinicalprocess.healthcond.certificate.revokeCertificate.v2.RevokeCertificateType;
 import se.riv.clinicalprocess.healthcond.certificate.types.v3.ArbetsplatsKod;
@@ -54,17 +57,31 @@ public class CertificateEventRevokeService {
   private final RecipientService recipientService;
   private final MonitoringLogService monitoringLogService;
   private final SoapIntegrationService soapIntegrationService;
+  private final RevocationForwardingPolicy revocationForwardingPolicy;
 
   public CertificateEventRevokeService(
       RecipientService recipientService,
       MonitoringLogService monitoringLogService,
-      SoapIntegrationService soapIntegrationService) {
+      SoapIntegrationService soapIntegrationService,
+      RevocationForwardingPolicy revocationForwardingPolicy) {
     this.recipientService = recipientService;
     this.monitoringLogService = monitoringLogService;
     this.soapIntegrationService = soapIntegrationService;
+    this.revocationForwardingPolicy = revocationForwardingPolicy;
   }
 
-  public void revoke(GetCertificateXmlResponse xmlResponse) {
+  public void revoke(GetCertificateXmlResponse xmlResponse, String xml) {
+    final var element = XmlMarshallerHelper.unmarshal(xml);
+    final var typeVersion = ((RegisterCertificateType) element.getValue()).getIntyg().getVersion();
+    if (revocationForwardingPolicy.isForwardingSuppressed(
+        xmlResponse.getCertificateType(), typeVersion)) {
+      log.info(
+          "Revocation of certificate '{}' of type '{}' version '{}' is not forwarded to recipients",
+          xmlResponse.getCertificateId(),
+          xmlResponse.getCertificateType(),
+          typeVersion);
+      return;
+    }
     try {
       final var logicalAddress =
           recipientService.getRecipient(xmlResponse.getRecipient().getId()).getLogicalAddress();

@@ -19,10 +19,10 @@
 package se.inera.intyg.intygstjanst.application.certificate;
 
 import java.util.Optional;
+import lombok.RequiredArgsConstructor;
 import org.apache.cxf.annotations.SchemaValidation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import se.inera.intyg.common.support.integration.converter.util.ResultTypeUtil;
@@ -30,6 +30,7 @@ import se.inera.intyg.common.support.integration.module.exception.CertificateRev
 import se.inera.intyg.common.support.integration.module.exception.InvalidCertificateException;
 import se.inera.intyg.common.support.model.CertificateState;
 import se.inera.intyg.intygstjanst.application.certificate.service.CertificateService;
+import se.inera.intyg.intygstjanst.application.certificate.service.RevocationForwardingPolicy;
 import se.inera.intyg.intygstjanst.application.exception.RecipientUnknownException;
 import se.inera.intyg.intygstjanst.application.exception.TestCertificateException;
 import se.inera.intyg.intygstjanst.application.recipient.RecipientService;
@@ -50,21 +51,24 @@ import se.riv.clinicalprocess.healthcond.certificate.v3.ErrorIdType;
 @Service
 @Transactional
 @SchemaValidation
+@RequiredArgsConstructor
 public class RevokeCertificateResponderImpl implements RevokeCertificateResponderInterface {
 
   private static final Logger LOG = LoggerFactory.getLogger(RevokeCertificateResponderImpl.class);
 
-  @Autowired private MonitoringLogService monitoringService;
+  private final MonitoringLogService monitoringService;
 
-  @Autowired private CertificateService certificateService;
+  private final CertificateService certificateService;
 
-  @Autowired private SjukfallCertificateService sjukfallCertificateService;
+  private final SjukfallCertificateService sjukfallCertificateService;
 
-  @Autowired private RecipientService recipientService;
+  private final RecipientService recipientService;
 
-  @Autowired private SoapIntegrationService soapIntegrationService;
+  private final SoapIntegrationService soapIntegrationService;
 
-  @Autowired private HashUtility hashUtility;
+  private final HashUtility hashUtility;
+
+  private final RevocationForwardingPolicy revocationForwardingPolicy;
 
   @Override
   @PerformanceLogging(
@@ -82,8 +86,12 @@ public class RevokeCertificateResponderImpl implements RevokeCertificateResponde
       Certificate certificate =
           certificateService.revokeCertificate(personnummer.orElse(null), certificateId);
 
-      nofifyStakeholders(request, certificate);
+      if (!certificate.isTestCertificate()) {
+        notifyStakeholders(request, certificate);
+        certificateService.revokeCertificateForStatistics(certificate);
+      }
 
+      sjukfallCertificateService.revoked(certificate);
       monitoringService.logCertificateRevoked(
           certificate.getId(), certificate.getType(), certificate.getCareUnitId());
 
@@ -122,8 +130,15 @@ public class RevokeCertificateResponderImpl implements RevokeCertificateResponde
         : "<unknown person id>";
   }
 
-  private void nofifyStakeholders(RevokeCertificateType request, Certificate certificate) {
-    if (!certificate.isTestCertificate()) {
+  private void notifyStakeholders(RevokeCertificateType request, Certificate certificate) {
+    if (revocationForwardingPolicy.isForwardingSuppressed(
+        certificate.getType(), certificate.getTypeVersion())) {
+      LOG.info(
+          "Revocation of certificate '{}' of type '{}' version '{}' is not forwarded to recipients",
+          certificate.getId(),
+          certificate.getType(),
+          certificate.getTypeVersion());
+    } else {
       certificate.getStates().stream()
           .filter(entry -> CertificateState.SENT.equals(entry.getState()))
           .map(CertificateStateHistoryEntry::getTarget)
@@ -138,10 +153,6 @@ public class RevokeCertificateResponderImpl implements RevokeCertificateResponde
                   LOG.warn("Could not find the logicalAddress to send revoke to {}", recipient);
                 }
               });
-
-      certificateService.revokeCertificateForStatistics(certificate);
     }
-
-    sjukfallCertificateService.revoked(certificate);
   }
 }

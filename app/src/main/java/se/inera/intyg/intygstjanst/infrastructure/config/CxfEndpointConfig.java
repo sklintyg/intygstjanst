@@ -133,7 +133,7 @@ public class CxfEndpointConfig {
 
   @Bean
   public Endpoint revokeMedicalCertificateEndpoint(
-      RevokeMedicalCertificateResponderInterface implementor) {
+      @Qualifier("revokeMedicalCertificateResponderImpl") RevokeMedicalCertificateResponderInterface implementor) {
     final var endpoint = new EndpointImpl(bus, implementor);
     endpoint.publish("/revoke-certificate/v1.0");
     endpoint

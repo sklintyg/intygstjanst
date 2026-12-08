@@ -31,6 +31,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 import org.springframework.jms.annotation.JmsListener;
 import org.springframework.stereotype.Service;
+import se.inera.intyg.intygstjanst.application.event.service.CertificateEventDlqService;
 import se.inera.intyg.intygstjanst.application.event.service.CertificateEventService;
 import se.inera.intyg.intygstjanst.application.event.validator.CertificateEventValidator;
 import se.inera.intyg.intygstjanst.infrastructure.logging.MdcHelper;
@@ -41,6 +42,7 @@ import se.inera.intyg.intygstjanst.infrastructure.logging.MdcHelper;
 public class CertificateEventListenerService {
 
   private final CertificateEventService certificateEventService;
+  private final CertificateEventDlqService certificateEventDlqService;
   private final CertificateEventValidator certificateEventMessageValidator;
   private final MdcHelper mdcHelper;
 
@@ -55,8 +57,8 @@ public class CertificateEventListenerService {
     String eventType = null;
     String certificateId = null;
     String messageId = null;
-    String sessionId = null;
-    String traceId = null;
+    String sessionId;
+    String traceId;
 
     try {
       eventType = message.getStringProperty(EVENT_TYPE);
@@ -84,6 +86,8 @@ public class CertificateEventListenerService {
             getProcessEventFailedMessage(eventType, certificateId, messageId));
       }
 
+    } catch (NonRetryableEventException e) {
+      certificateEventDlqService.send(message, eventType, certificateId, messageId, e);
     } catch (JMSException | IllegalArgumentException e) {
       log.error(ERROR_MESSAGE, eventType, certificateId, messageId, e);
     } catch (Exception e) {
@@ -96,15 +100,13 @@ public class CertificateEventListenerService {
 
   private String getMissingParametersMessage(
       String eventType, String certificateId, String messageId) {
-    return String.format(
-        "Certificate event missing required parameter(s), got eventType '%s', certificateId '%s' and messageId '%s'.",
-        eventType, certificateId, messageId);
+    return "Certificate event missing required parameter(s), got eventType '%s', certificateId '%s' and messageId '%s'."
+        .formatted(eventType, certificateId, messageId);
   }
 
   private String getProcessEventFailedMessage(
       String eventType, String certificateId, String messageId) {
-    return String.format(
-        "Failure processing event '%s' for certificateId '%s' and messageId '%s'.",
-        eventType, certificateId, messageId);
+    return "Failure processing event '%s' for certificateId '%s' and messageId '%s'."
+        .formatted(eventType, certificateId, messageId);
   }
 }

@@ -75,7 +75,7 @@ class SetCertificateStatusResponderImplTest {
   private HashUtility hashUtility =
       new HashUtility(
           new AppProperties(
-              null, null, null, null, null, null, new AppProperties.Security("salt"), null));
+              null, null, null, null, null, null, new AppProperties.Security("salt"), null, null));
 
   @InjectMocks
   private SetCertificateStatusResponderInterface responder =

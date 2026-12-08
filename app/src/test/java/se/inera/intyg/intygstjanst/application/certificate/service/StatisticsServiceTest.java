@@ -55,9 +55,19 @@ import se.inera.intyg.intygstjanst.infrastructure.persistence.model.dao.Original
 class StatisticsServiceTest {
 
   private static final AppProperties.Jms JMS_DISABLED =
-      new AppProperties.Jms("certificate.queue", "internal.queue", "event.queue", false);
+      new AppProperties.Jms(
+          "certificate.queue",
+          "internal.queue",
+          "intygstjanst.certificate.event.queue",
+          "DLQ.intygstjanst.certificate.event.queue",
+          false);
   private static final AppProperties.Jms JMS_ENABLED =
-      new AppProperties.Jms("certificate.queue", "internal.queue", "event.queue", true);
+      new AppProperties.Jms(
+          "certificate.queue",
+          "internal.queue",
+          "intygstjanst.certificate.event.queue",
+          "DLQ.intygstjanst.certificate.event.queue",
+          true);
 
   @Mock private JmsTemplate template;
 

@@ -59,7 +59,11 @@ class InternalNotificationServiceTest {
         .when(appProperties.jms())
         .thenReturn(
             new AppProperties.Jms(
-                "certificate.queue", "internal.notification.queue", "event.queue", false));
+                "certificate.queue",
+                "internal.notification.queue",
+                "intygstjanst.certificate.event.queue",
+                "DLQ.intygstjanst.certificate.event.queue",
+                false));
   }
 
   @Test

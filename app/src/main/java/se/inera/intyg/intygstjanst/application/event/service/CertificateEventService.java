@@ -22,9 +22,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.client.RestClientResponseException;
+import se.inera.intyg.common.support.facade.model.metadata.CertificateMetadata;
 import se.inera.intyg.intygstjanst.application.certificate.service.StatisticsService;
+import se.inera.intyg.intygstjanst.application.event.CertificateMissingException;
+import se.inera.intyg.intygstjanst.application.event.NonRetryableEventException;
 import se.inera.intyg.intygstjanst.application.sickleave.services.HandleSickLeaveService;
 import se.inera.intyg.intygstjanst.infrastructure.csintegration.CSIntegrationService;
 
@@ -47,31 +52,34 @@ public class CertificateEventService {
 
   @Transactional
   public boolean processEvent(String eventType, String certificateId, String messageId) {
-    final var metadata = csIntegrationService.getCertificateMetadata(certificateId);
+
+    CertificateMetadata metadata;
+
+    try {
+      metadata = csIntegrationService.getCertificateMetadata(certificateId);
+    } catch (RestClientResponseException e) {
+      throw mapRestClientException(eventType, certificateId, messageId, e);
+    }
 
     if (metadata.isTestCertificate()) {
       log.info(
-          String.format(
-              "Not processing event of type '%S' for certificate with id '%s' since it is test indicated",
-              eventType, certificateId));
+          "Not processing event of type '{}' for certificate with id '{}' since it is test indicated",
+          eventType,
+          certificateId);
       return true;
     }
 
-    switch (eventType) {
-      case CERTIFICATE_SIGNED:
-        return created(certificateId);
-      case CERTIFICATE_REVOKED:
-        return revoked(certificateId);
-      case CERTIFICATE_SENT:
-        return sent(certificateId);
-      case MESSAGE_SENT:
-        return messageSent(messageId);
-      default:
-        throw new IllegalArgumentException(
-            String.format(
-                "Invalid eventType '%s' received for certificate '%s' and message '%s'.",
-                eventType, certificateId, messageId));
-    }
+    return switch (eventType) {
+      case CERTIFICATE_SIGNED -> created(certificateId);
+      case CERTIFICATE_REVOKED -> revoked(certificateId);
+      case CERTIFICATE_SENT -> sent(certificateId);
+      case MESSAGE_SENT -> messageSent(messageId);
+      default ->
+          throw new IllegalArgumentException(
+              String.format(
+                  "Invalid eventType '%s' received for certificate '%s' and message '%s'.",
+                  eventType, certificateId, messageId));
+    };
   }
 
   private boolean created(String certificateId) {
@@ -89,7 +97,7 @@ public class CertificateEventService {
     final var response = csIntegrationService.getCertificateXmlResponse(certificateId);
     final var certificateXml = decodeXml(response.getXml());
     if (response.getRecipient() != null && response.getRecipient().getSent() != null) {
-      certificateEventRevokeService.revoke(response);
+      certificateEventRevokeService.revoke(response, certificateXml);
     }
     handleSickleaveService.revoked(response);
     return statisticsService.revoked(
@@ -118,5 +126,22 @@ public class CertificateEventService {
 
   private String decodeXml(String xmlBase64Encoded) {
     return new String(Base64.getDecoder().decode(xmlBase64Encoded), StandardCharsets.UTF_8);
+  }
+
+  private RuntimeException mapRestClientException(
+      String eventType, String certificateId, String messageId, RestClientResponseException e) {
+    if (e.getStatusCode().isSameCodeAs(HttpStatus.NOT_FOUND)) {
+      return new CertificateMissingException(eventType, certificateId, messageId, e);
+    }
+    if (e.getStatusCode().isSameCodeAs(HttpStatus.BAD_REQUEST)) {
+      if (!csIntegrationService.certificateExists(certificateId)) {
+        return new CertificateMissingException(eventType, certificateId, messageId, e);
+      }
+      return new NonRetryableEventException(
+          "Error requesting metadata for certificateId '%s' while processing event '%s' with messageId '%s'"
+              .formatted(certificateId, eventType, messageId),
+          e);
+    }
+    return e;
   }
 }

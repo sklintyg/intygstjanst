@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -33,6 +34,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.web.client.RestClientException;
+import se.inera.intyg.intygstjanst.application.event.service.CertificateEventDlqService;
 import se.inera.intyg.intygstjanst.application.event.service.CertificateEventService;
 import se.inera.intyg.intygstjanst.application.event.validator.CertificateEventValidator;
 import se.inera.intyg.intygstjanst.infrastructure.logging.MdcHelper;
@@ -40,8 +42,12 @@ import se.inera.intyg.intygstjanst.infrastructure.logging.MdcHelper;
 @ExtendWith(MockitoExtension.class)
 class CertificateEventListenerServiceTest {
 
-  @Mock private MdcHelper mdcHelper;
+  @SuppressWarnings("unused")
+  @Mock
+  private MdcHelper mdcHelper;
+
   @Mock private CertificateEventService certificateEventStatisticsService;
+  @Mock private CertificateEventDlqService certificateEventDlqService;
   @Mock private CertificateEventValidator certificateEventMessageValidator;
 
   @InjectMocks private CertificateEventListenerService certificateEventListenerService;
@@ -92,6 +98,7 @@ class CertificateEventListenerServiceTest {
 
     assertThrows(
         RestClientException.class, () -> certificateEventListenerService.processMessage(message));
+    verifyNoInteractions(certificateEventDlqService);
   }
 
   @Test
@@ -109,6 +116,50 @@ class CertificateEventListenerServiceTest {
 
     assertThrows(
         IllegalStateException.class, () -> certificateEventListenerService.processMessage(message));
+    verifyNoInteractions(certificateEventDlqService);
+  }
+
+  @Test
+  void shouldSendToDeadLetterQueueWhenCertificateMissing() throws JMSException {
+    final var message = new ActiveMQTextMessage();
+    message.setStringProperty(EVENT_TYPE, EVENT_SIGNED);
+    message.setStringProperty(CERTIFICATE_ID, CERTIFICATE_ID);
+    message.setStringProperty(MESSAGE_ID, MESSAGE_ID);
+
+    when(certificateEventMessageValidator.validate(
+            anyString(), anyString(), nullable(String.class)))
+        .thenReturn(true);
+    final var cause = new RuntimeException();
+    final var exception =
+        new CertificateMissingException(EVENT_SIGNED, CERTIFICATE_ID, MESSAGE_ID, cause);
+    when(certificateEventStatisticsService.processEvent(
+            anyString(), anyString(), nullable(String.class)))
+        .thenThrow(exception);
+
+    assertDoesNotThrow(() -> certificateEventListenerService.processMessage(message));
+    verify(certificateEventDlqService)
+        .send(message, EVENT_SIGNED, CERTIFICATE_ID, MESSAGE_ID, exception);
+  }
+
+  @Test
+  void shouldSendToDeadLetterQueueWhenNonRetryableEventException() throws JMSException {
+    final var message = new ActiveMQTextMessage();
+    message.setStringProperty(EVENT_TYPE, EVENT_SENT);
+    message.setStringProperty(CERTIFICATE_ID, CERTIFICATE_ID);
+    message.setStringProperty(MESSAGE_ID, MESSAGE_ID);
+
+    when(certificateEventMessageValidator.validate(
+            anyString(), anyString(), nullable(String.class)))
+        .thenReturn(true);
+    final var exception =
+        new NonRetryableEventException("Non-retryable event", new RuntimeException());
+    when(certificateEventStatisticsService.processEvent(
+            anyString(), anyString(), nullable(String.class)))
+        .thenThrow(exception);
+
+    assertDoesNotThrow(() -> certificateEventListenerService.processMessage(message));
+    verify(certificateEventDlqService)
+        .send(message, EVENT_SENT, CERTIFICATE_ID, MESSAGE_ID, exception);
   }
 
   @Test

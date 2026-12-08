@@ -23,6 +23,7 @@ import org.apache.cxf.Bus;
 import org.apache.cxf.jaxws.JaxWsProxyFactoryBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 import se.inera.ifv.insuranceprocess.healthreporting.revokemedicalcertificate.rivtabp20.v1.RevokeMedicalCertificateResponderInterface;
 import se.inera.ifv.insuranceprocess.healthreporting.sendmedicalcertificatequestion.rivtabp20.v1.SendMedicalCertificateQuestionResponderInterface;
 import se.inera.intyg.intygstjanst.infrastructure.config.properties.AppProperties;
@@ -39,6 +40,7 @@ public class CxfClientConfig {
   private final Bus cxfBus;
 
   @Bean("revokeMedicalCertificateClient")
+  @Primary
   public RevokeMedicalCertificateResponderInterface revokeMedicalCertificateClient() {
     final var factory = new JaxWsProxyFactoryBean();
     factory.setBus(cxfBus);

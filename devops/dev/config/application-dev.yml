@@ -55,6 +55,7 @@ logging:
 
 spring:
   activemq:
+    broker-url: tcp://localhost:61616?jms.redeliveryPolicy.maximumRedeliveries=3&jms.redeliveryPolicy.maximumRedeliveryDelay=6000&jms.redeliveryPolicy.initialRedeliveryDelay=4000&jms.redeliveryPolicy.useExponentialBackOff=true&jms.redeliveryPolicy.backOffMultiplier=2&jms.prefetchPolicy.queuePrefetch=50
     user: activemqUser
     password: activemqPassword
   data:

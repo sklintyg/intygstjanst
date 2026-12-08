@@ -18,10 +18,14 @@
  */
 package se.inera.intyg.intygstjanst.application.event.service;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -37,9 +41,14 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.RestClientException;
 import se.inera.intyg.common.support.facade.model.metadata.CertificateMetadata;
 import se.inera.intyg.intygstjanst.application.certificate.service.StatisticsService;
+import se.inera.intyg.intygstjanst.application.event.CertificateMissingException;
+import se.inera.intyg.intygstjanst.application.event.NonRetryableEventException;
 import se.inera.intyg.intygstjanst.application.event.dto.UnitDTO;
 import se.inera.intyg.intygstjanst.application.recipient.dto.RecipientDTO;
 import se.inera.intyg.intygstjanst.application.sickleave.services.HandleSickLeaveService;
@@ -72,6 +81,104 @@ class CertificateEventServiceTest {
   private static final String ENCODED_XML =
       Base64.getEncoder()
           .encodeToString("xmlFromCertificateService".getBytes(StandardCharsets.UTF_8));
+
+  @Nested
+  class CertificateDoesNotExist {
+
+    @Test
+    void
+        shouldThrowCertificateMissingExceptionWhenCertificateServiceReturnsBadRequestAndCertificateIsMissing() {
+      final var cause = new HttpClientErrorException(HttpStatus.BAD_REQUEST);
+      when(csIntegrationService.getCertificateMetadata(CERTIFICATE_ID)).thenThrow(cause);
+      when(csIntegrationService.certificateExists(CERTIFICATE_ID)).thenReturn(false);
+
+      final var thrown =
+          assertThrows(
+              CertificateMissingException.class,
+              () -> certificateEventService.processEvent(EVENT_SENT, CERTIFICATE_ID, MESSAGE_ID));
+
+      assertSame(cause, thrown.getCause());
+      assertEquals(
+          "Certificate '%s' not found when processing event '%s' with messageId '%s'."
+              .formatted(CERTIFICATE_ID, EVENT_SENT, MESSAGE_ID),
+          thrown.getMessage());
+      verify(csIntegrationService).certificateExists(CERTIFICATE_ID);
+      verifyNoInteractions(
+          statisticsService,
+          certificateEventSendService,
+          certificateEventRevokeService,
+          certificateEventSendMessageService,
+          handleSickleaveService);
+    }
+
+    @Test
+    void shouldThrowCertificateMissingExceptionWhenCertificateServiceReturnsNotFound() {
+      final var cause = new HttpClientErrorException(HttpStatus.NOT_FOUND);
+      when(csIntegrationService.getCertificateMetadata(CERTIFICATE_ID)).thenThrow(cause);
+
+      final var thrown =
+          assertThrows(
+              CertificateMissingException.class,
+              () -> certificateEventService.processEvent(EVENT_SENT, CERTIFICATE_ID, MESSAGE_ID));
+
+      assertSame(cause, thrown.getCause());
+      verify(csIntegrationService, never()).certificateExists(CERTIFICATE_ID);
+      verifyNoInteractions(
+          statisticsService,
+          certificateEventSendService,
+          certificateEventRevokeService,
+          certificateEventSendMessageService,
+          handleSickleaveService);
+    }
+
+    @Test
+    void
+        shouldThrowNonRetryableEventExceptionWhenCertificateExistsAndCertificateServiceReturnsBadRequest() {
+      final var cause = new HttpClientErrorException(HttpStatus.BAD_REQUEST);
+      when(csIntegrationService.getCertificateMetadata(CERTIFICATE_ID)).thenThrow(cause);
+      when(csIntegrationService.certificateExists(CERTIFICATE_ID)).thenReturn(true);
+
+      final var thrown =
+          assertThrows(
+              NonRetryableEventException.class,
+              () -> certificateEventService.processEvent(EVENT_SENT, CERTIFICATE_ID, MESSAGE_ID));
+
+      assertEquals(NonRetryableEventException.class, thrown.getClass());
+      assertSame(cause, thrown.getCause());
+      verify(csIntegrationService).certificateExists(CERTIFICATE_ID);
+    }
+
+    @Test
+    void shouldRethrowWhenCertificateExistsCheckFailsAfterBadRequest() {
+      final var cause = new HttpClientErrorException(HttpStatus.BAD_REQUEST);
+      final var existsCheckFailure = new RestClientException("Certificate exists check failed");
+      when(csIntegrationService.getCertificateMetadata(CERTIFICATE_ID)).thenThrow(cause);
+      when(csIntegrationService.certificateExists(CERTIFICATE_ID)).thenThrow(existsCheckFailure);
+
+      final var thrown =
+          assertThrows(
+              RestClientException.class,
+              () -> certificateEventService.processEvent(EVENT_SENT, CERTIFICATE_ID, MESSAGE_ID));
+
+      assertSame(existsCheckFailure, thrown);
+      verifyNoInteractions(
+          statisticsService,
+          certificateEventSendService,
+          certificateEventRevokeService,
+          certificateEventSendMessageService,
+          handleSickleaveService);
+    }
+
+    @Test
+    void shouldRethrowWhenCertificateServiceReturnsServerError() {
+      when(csIntegrationService.getCertificateMetadata(CERTIFICATE_ID))
+          .thenThrow(new HttpServerErrorException(HttpStatus.INTERNAL_SERVER_ERROR));
+
+      assertThrows(
+          HttpServerErrorException.class,
+          () -> certificateEventService.processEvent(EVENT_SENT, CERTIFICATE_ID, MESSAGE_ID));
+    }
+  }
 
   @Nested
   class TestInidicated {
@@ -343,7 +450,7 @@ class CertificateEventServiceTest {
             certificateEventService.processEvent(EVENT_REVOKED, CERTIFICATE_ID, MESSAGE_ID);
 
         assertTrue(result);
-        verify(certificateEventRevokeService, times(1)).revoke(resp);
+        verify(certificateEventRevokeService, times(1)).revoke(resp, DECODED_XML);
       }
 
       @Test
@@ -362,7 +469,7 @@ class CertificateEventServiceTest {
 
         certificateEventService.processEvent(EVENT_REVOKED, CERTIFICATE_ID, MESSAGE_ID);
 
-        verify(certificateEventRevokeService, times(0)).revoke(resp);
+        verify(certificateEventRevokeService, times(0)).revoke(any(), any());
       }
     }
 

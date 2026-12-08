@@ -28,6 +28,7 @@ import jakarta.xml.bind.JAXBElement;
 import jakarta.xml.bind.Unmarshaller;
 import java.time.LocalDateTime;
 import java.util.Collections;
+import java.util.List;
 import javax.xml.transform.stream.StreamSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -39,7 +40,6 @@ import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.core.io.ClassPathResource;
 import org.w3.wsaddressing10.AttributedURIType;
-import se.inera.ifv.insuranceprocess.healthreporting.revokemedicalcertificate.rivtabp20.v1.RevokeMedicalCertificateResponderInterface;
 import se.inera.ifv.insuranceprocess.healthreporting.revokemedicalcertificateresponder.v1.RevokeMedicalCertificateRequestType;
 import se.inera.ifv.insuranceprocess.healthreporting.revokemedicalcertificateresponder.v1.RevokeMedicalCertificateResponseType;
 import se.inera.ifv.insuranceprocess.healthreporting.v2.ErrorIdEnum;
@@ -49,9 +49,8 @@ import se.inera.intyg.common.support.integration.module.exception.InvalidCertifi
 import se.inera.intyg.common.support.model.CertificateState;
 import se.inera.intyg.intygstjanst.application.certificate.service.CertificateSenderService;
 import se.inera.intyg.intygstjanst.application.certificate.service.CertificateService;
+import se.inera.intyg.intygstjanst.application.certificate.service.RevocationForwardingPolicy;
 import se.inera.intyg.intygstjanst.application.certificate.service.StatisticsService;
-import se.inera.intyg.intygstjanst.application.recipient.Recipient;
-import se.inera.intyg.intygstjanst.application.recipient.RecipientService;
 import se.inera.intyg.intygstjanst.application.sickleave.services.SjukfallCertificateService;
 import se.inera.intyg.intygstjanst.infrastructure.config.properties.AppProperties;
 import se.inera.intyg.intygstjanst.infrastructure.logging.HashUtility;
@@ -81,17 +80,15 @@ class RevokeMedicalCertificateResponderImplTest {
 
   @Mock private SjukfallCertificateService sjukfallCertificateService;
 
-  @Mock private RecipientService recipientService;
+  @Mock private RevocationForwardingPolicy revocationForwardingPolicy;
 
   @Spy
   private HashUtility hashUtility =
       new HashUtility(
           new AppProperties(
-              null, null, null, null, null, null, new AppProperties.Security("salt"), null));
+              null, null, null, null, null, null, new AppProperties.Security("salt"), null, null));
 
-  @InjectMocks
-  private RevokeMedicalCertificateResponderInterface responder =
-      new RevokeMedicalCertificateResponderImpl();
+  @InjectMocks private RevokeMedicalCertificateResponderImpl responder;
 
   @BeforeEach
   void setup() {
@@ -116,11 +113,6 @@ class RevokeMedicalCertificateResponderImplTest {
     return cachedRevokeRequest;
   }
 
-  private Recipient createRecipientForForsakringskassan() {
-    return new Recipient(
-        "logicalAddress", FKASSA, FKASSA, "HUVUDMOTTAGARE", "certificateTypes", true, true);
-  }
-
   @Test
   void testRevokeCertificateWhichWasAlreadySentToTransportstyrelsen() throws Exception {
 
@@ -131,8 +123,6 @@ class RevokeMedicalCertificateResponderImplTest {
 
     when(certificateService.revokeCertificate(PERSONNUMMER, CERTIFICATE_ID))
         .thenReturn(certificate);
-    when(recipientService.getPrimaryRecipientFkassa())
-        .thenReturn(createRecipientForForsakringskassan());
 
     RevokeMedicalCertificateResponseType response =
         responder.revokeMedicalCertificate(ADDRESS, revokeRequest());
@@ -166,7 +156,31 @@ class RevokeMedicalCertificateResponderImplTest {
   }
 
   @Test
-  void testRevokeCertificateIsNotSentToForsakringskassan() throws Exception {
+  void shouldNotForwardRevocationWhenForwardingIsSuppressed() throws Exception {
+
+    Certificate certificate = new Certificate(CERTIFICATE_ID);
+    certificate.setType("fk7263");
+    certificate.setTypeVersion("1.0");
+    certificate.setStates(
+        List.of(
+            new CertificateStateHistoryEntry(FKASSA, CertificateState.SENT, LocalDateTime.now()),
+            new CertificateStateHistoryEntry(TRANSP, CertificateState.SENT, LocalDateTime.now())));
+
+    when(certificateService.revokeCertificate(PERSONNUMMER, CERTIFICATE_ID))
+        .thenReturn(certificate);
+    when(revocationForwardingPolicy.isForwardingSuppressed("fk7263", "1.0")).thenReturn(true);
+
+    RevokeMedicalCertificateResponseType response =
+        responder.revokeMedicalCertificate(ADDRESS, revokeRequest());
+
+    assertEquals(ResultCodeEnum.OK, response.getResult().getResultCode());
+    Mockito.verifyNoInteractions(certificateSenderService);
+    verify(certificateService, times(1)).revokeCertificateForStatistics(certificate);
+    verify(sjukfallCertificateService, Mockito.only()).revoked(certificate);
+  }
+
+  @Test
+  void shouldForwardRevocationToForsakringskassanWhenForwardingIsNotSuppressed() throws Exception {
 
     Certificate certificate = new Certificate(CERTIFICATE_ID);
     CertificateStateHistoryEntry historyEntry =
@@ -175,19 +189,13 @@ class RevokeMedicalCertificateResponderImplTest {
 
     when(certificateService.revokeCertificate(PERSONNUMMER, CERTIFICATE_ID))
         .thenReturn(certificate);
-    when(recipientService.getPrimaryRecipientFkassa())
-        .thenReturn(createRecipientForForsakringskassan());
 
     RevokeMedicalCertificateResponseType response =
         responder.revokeMedicalCertificate(ADDRESS, revokeRequest());
 
-    verify(certificateSenderService, Mockito.never())
-        .sendCertificateRevocation(certificate, FKASSA, revokeRequest().getRevoke());
-
     assertEquals(ResultCodeEnum.OK, response.getResult().getResultCode());
-    Mockito.verify(certificateService, Mockito.times(1))
-        .revokeCertificateForStatistics(certificate);
-    Mockito.verify(sjukfallCertificateService, Mockito.only()).revoked(certificate);
+    verify(certificateSenderService, times(1))
+        .sendCertificateRevocation(certificate, FKASSA, revokeRequest().getRevoke());
   }
 
   @Test

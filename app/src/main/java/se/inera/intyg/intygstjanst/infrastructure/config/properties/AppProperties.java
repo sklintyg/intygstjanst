@@ -21,6 +21,7 @@ package se.inera.intyg.intygstjanst.infrastructure.config.properties;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Positive;
+import java.util.List;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.validation.annotation.Validated;
 
@@ -47,7 +48,8 @@ public record AppProperties(
     @Valid Diagnosis diagnosis,
     @Valid Recipients recipients,
     @Valid Security security,
-    @Valid Erase erase) {
+    @Valid Erase erase,
+    @Valid Revocation revocation) {
 
   public record Server(@Positive int internalPort) {}
 
@@ -81,6 +83,7 @@ public record AppProperties(
       @NotBlank String statisticsQueue,
       @NotBlank String internalNotificationQueue,
       @NotBlank String certificateEventQueue,
+      @NotBlank String certificateEventDlq,
       boolean statisticsEnabled) {}
 
   public record Integration(
@@ -121,4 +124,13 @@ public record AppProperties(
   public record Security(@NotBlank String hashSalt) {}
 
   public record Erase(@Positive int pageSize) {}
+
+  /**
+   * Certificate types, optionally narrowed to versions, whose revocations are not forwarded to
+   * recipients. An entry without versions applies to every version of its type.
+   */
+  public record Revocation(@Valid List<NotForwarded> notForwarded) {
+
+    public record NotForwarded(@NotBlank String type, List<String> versions) {}
+  }
 }

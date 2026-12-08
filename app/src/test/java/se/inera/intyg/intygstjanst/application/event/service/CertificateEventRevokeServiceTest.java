@@ -26,9 +26,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.google.common.io.Resources;
 import jakarta.xml.ws.soap.SOAPFaultException;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -43,6 +46,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.oxm.XmlMappingException;
+import se.inera.intyg.intygstjanst.application.certificate.service.RevocationForwardingPolicy;
 import se.inera.intyg.intygstjanst.application.event.dto.RevokedInformationDTO;
 import se.inera.intyg.intygstjanst.application.event.dto.StaffDTO;
 import se.inera.intyg.intygstjanst.application.event.dto.UnitDTO;
@@ -68,6 +73,8 @@ class CertificateEventRevokeServiceTest {
   @Mock private MonitoringLogService monitoringLogService;
 
   @Mock private SoapIntegrationService soapIntegrationService;
+
+  @Mock private RevocationForwardingPolicy revocationForwardingPolicy;
 
   @InjectMocks private CertificateEventRevokeService certificateEventRevokeService;
 
@@ -116,11 +123,18 @@ class CertificateEventRevokeServiceTest {
   private static final String ENCODED_XML =
       Base64.getEncoder()
           .encodeToString("xmlFromCertificateService".getBytes(StandardCharsets.UTF_8));
+  private static final String EXAMPLE_CERTIFICATE_FILE_PATH =
+      "GetCertificateResponderImplTest/valid-minimal-registercertificate-v3.xml";
+  private static final String TYPE_VERSION_IN_EXAMPLE_CERTIFICATE = "6.7";
 
+  private String decodedXml;
   private GetCertificateXmlResponse xmlResponse;
 
   @BeforeEach
   void setUp() throws IOException {
+    decodedXml =
+        Resources.toString(
+            Resources.getResource(EXAMPLE_CERTIFICATE_FILE_PATH), StandardCharsets.UTF_8);
     xmlResponse = getXmlResponse(PersonIdTypeDTO.PERSONAL_IDENTITY_NUMBER);
   }
 
@@ -140,7 +154,7 @@ class CertificateEventRevokeServiceTest {
     void shouldIncludeMessage() {
       final var captor = ArgumentCaptor.forClass(RevokeCertificateType.class);
 
-      certificateEventRevokeService.revoke(xmlResponse);
+      certificateEventRevokeService.revoke(xmlResponse, decodedXml);
       verify(soapIntegrationService).revokeCertificate(anyString(), captor.capture());
 
       assertEquals(MESSAGE, captor.getValue().getMeddelande());
@@ -150,7 +164,7 @@ class CertificateEventRevokeServiceTest {
     void shouldIncludeTimestamp() {
       final var captor = ArgumentCaptor.forClass(RevokeCertificateType.class);
 
-      certificateEventRevokeService.revoke(xmlResponse);
+      certificateEventRevokeService.revoke(xmlResponse, decodedXml);
       verify(soapIntegrationService).revokeCertificate(anyString(), captor.capture());
 
       assertEquals(xmlResponse.getRevoked().getRevokedAt(), captor.getValue().getSkickatTidpunkt());
@@ -160,7 +174,7 @@ class CertificateEventRevokeServiceTest {
     void shouldIncludeCertificateId() {
       final var captor = ArgumentCaptor.forClass(RevokeCertificateType.class);
 
-      certificateEventRevokeService.revoke(xmlResponse);
+      certificateEventRevokeService.revoke(xmlResponse, decodedXml);
       verify(soapIntegrationService).revokeCertificate(anyString(), captor.capture());
 
       assertAll(
@@ -176,7 +190,7 @@ class CertificateEventRevokeServiceTest {
     void shouldIncludeStaff() {
       final var captor = ArgumentCaptor.forClass(RevokeCertificateType.class);
 
-      certificateEventRevokeService.revoke(xmlResponse);
+      certificateEventRevokeService.revoke(xmlResponse, decodedXml);
       verify(soapIntegrationService).revokeCertificate(anyString(), captor.capture());
 
       assertAll(
@@ -200,7 +214,7 @@ class CertificateEventRevokeServiceTest {
     void shouldIncludeStaffUnit() {
       final var captor = ArgumentCaptor.forClass(RevokeCertificateType.class);
 
-      certificateEventRevokeService.revoke(xmlResponse);
+      certificateEventRevokeService.revoke(xmlResponse, decodedXml);
       verify(soapIntegrationService).revokeCertificate(anyString(), captor.capture());
 
       final var convertedUnit = captor.getValue().getSkickatAv().getEnhet();
@@ -222,7 +236,7 @@ class CertificateEventRevokeServiceTest {
     void shouldIncludeStaffCareProvider() {
       final var captor = ArgumentCaptor.forClass(RevokeCertificateType.class);
 
-      certificateEventRevokeService.revoke(xmlResponse);
+      certificateEventRevokeService.revoke(xmlResponse, decodedXml);
       verify(soapIntegrationService).revokeCertificate(anyString(), captor.capture());
 
       final var convertedUnit = captor.getValue().getSkickatAv().getEnhet().getVardgivare();
@@ -238,7 +252,7 @@ class CertificateEventRevokeServiceTest {
     void shouldIncludePatientIdPersonNumberType() {
       final var captor = ArgumentCaptor.forClass(RevokeCertificateType.class);
 
-      certificateEventRevokeService.revoke(xmlResponse);
+      certificateEventRevokeService.revoke(xmlResponse, decodedXml);
       verify(soapIntegrationService).revokeCertificate(anyString(), captor.capture());
 
       final var convertedPatientId = captor.getValue().getPatientPersonId();
@@ -252,7 +266,7 @@ class CertificateEventRevokeServiceTest {
       xmlResponse = getXmlResponse(PersonIdTypeDTO.COORDINATION_NUMBER);
       final var captor = ArgumentCaptor.forClass(RevokeCertificateType.class);
 
-      certificateEventRevokeService.revoke(xmlResponse);
+      certificateEventRevokeService.revoke(xmlResponse, decodedXml);
       verify(soapIntegrationService).revokeCertificate(anyString(), captor.capture());
 
       final var convertedPatientId = captor.getValue().getPatientPersonId();
@@ -263,13 +277,31 @@ class CertificateEventRevokeServiceTest {
   }
 
   @Test
+  void shouldNotForwardRevocationWhenForwardingIsSuppressed() {
+    when(revocationForwardingPolicy.isForwardingSuppressed(
+            CERTIFICATE_TYPE, TYPE_VERSION_IN_EXAMPLE_CERTIFICATE))
+        .thenReturn(true);
+
+    assertDoesNotThrow(() -> certificateEventRevokeService.revoke(xmlResponse, decodedXml));
+    verify(soapIntegrationService, never()).revokeCertificate(anyString(), any());
+  }
+
+  @Test
+  void shouldThrowWhenCertificateXmlDoesNotUnmarshal() {
+    assertThrows(
+        XmlMappingException.class,
+        () -> certificateEventRevokeService.revoke(xmlResponse, "not a certificate"));
+    verifyNoInteractions(revocationForwardingPolicy, soapIntegrationService);
+  }
+
+  @Test
   void shouldNotThrowIfResultCodeOk() throws RecipientUnknownException {
     when(recipientService.getRecipient(RECIPIENT_ID)).thenReturn(RECIPIENT);
     when(soapIntegrationService.revokeCertificate(
             eq(LOGICAL_ADDRESS), any(RevokeCertificateType.class)))
         .thenReturn(createResponse(ResultCodeType.OK, ""));
 
-    assertDoesNotThrow(() -> certificateEventRevokeService.revoke(xmlResponse));
+    assertDoesNotThrow(() -> certificateEventRevokeService.revoke(xmlResponse, decodedXml));
   }
 
   @Test
@@ -279,7 +311,7 @@ class CertificateEventRevokeServiceTest {
             eq(LOGICAL_ADDRESS), any(RevokeCertificateType.class)))
         .thenReturn(createResponse(ResultCodeType.OK, ""));
 
-    certificateEventRevokeService.revoke(xmlResponse);
+    certificateEventRevokeService.revoke(xmlResponse, decodedXml);
 
     verify(monitoringLogService)
         .logCertificateRevoked(
@@ -295,7 +327,7 @@ class CertificateEventRevokeServiceTest {
             eq(LOGICAL_ADDRESS), any(RevokeCertificateType.class)))
         .thenReturn(createResponse(ResultCodeType.INFO, "infoText"));
 
-    assertDoesNotThrow(() -> certificateEventRevokeService.revoke(xmlResponse));
+    assertDoesNotThrow(() -> certificateEventRevokeService.revoke(xmlResponse, decodedXml));
   }
 
   @Test
@@ -305,7 +337,7 @@ class CertificateEventRevokeServiceTest {
             eq(LOGICAL_ADDRESS), any(RevokeCertificateType.class)))
         .thenReturn(createResponse(ResultCodeType.INFO, "infoText"));
 
-    certificateEventRevokeService.revoke(xmlResponse);
+    certificateEventRevokeService.revoke(xmlResponse, decodedXml);
 
     verify(monitoringLogService)
         .logCertificateRevoked(
@@ -322,7 +354,8 @@ class CertificateEventRevokeServiceTest {
         .thenReturn(createResponse(ResultCodeType.ERROR, "errorText"));
 
     assertThrows(
-        IllegalStateException.class, () -> certificateEventRevokeService.revoke(xmlResponse));
+        IllegalStateException.class,
+        () -> certificateEventRevokeService.revoke(xmlResponse, decodedXml));
   }
 
   @Test
@@ -335,7 +368,8 @@ class CertificateEventRevokeServiceTest {
 
     final var e =
         assertThrows(
-            IllegalStateException.class, () -> certificateEventRevokeService.revoke(xmlResponse));
+            IllegalStateException.class,
+            () -> certificateEventRevokeService.revoke(xmlResponse, decodedXml));
     assertAll(
         () -> assertTrue(e.getMessage().contains(CERTIFICATE_ID)),
         () -> assertTrue(e.getMessage().contains(CERTIFICATE_TYPE)),
@@ -352,7 +386,8 @@ class CertificateEventRevokeServiceTest {
 
     final var e =
         assertThrows(
-            IllegalStateException.class, () -> certificateEventRevokeService.revoke(xmlResponse));
+            IllegalStateException.class,
+            () -> certificateEventRevokeService.revoke(xmlResponse, decodedXml));
     assertAll(
         () -> assertTrue(e.getMessage().contains(CERTIFICATE_ID)),
         () -> assertTrue(e.getMessage().contains(CERTIFICATE_TYPE)),
@@ -365,14 +400,16 @@ class CertificateEventRevokeServiceTest {
       throws RecipientUnknownException {
     when(recipientService.getRecipient(RECIPIENT_ID)).thenThrow(RecipientUnknownException.class);
     assertThrows(
-        IllegalStateException.class, () -> certificateEventRevokeService.revoke(xmlResponse));
+        IllegalStateException.class,
+        () -> certificateEventRevokeService.revoke(xmlResponse, decodedXml));
   }
 
   @Test
   void shouldThrowIllegalStateExceptionIfSoapFault() throws RecipientUnknownException {
     when(recipientService.getRecipient(RECIPIENT_ID)).thenThrow(SOAPFaultException.class);
     assertThrows(
-        IllegalStateException.class, () -> certificateEventRevokeService.revoke(xmlResponse));
+        IllegalStateException.class,
+        () -> certificateEventRevokeService.revoke(xmlResponse, decodedXml));
   }
 
   private RevokeCertificateResponseType createResponse(

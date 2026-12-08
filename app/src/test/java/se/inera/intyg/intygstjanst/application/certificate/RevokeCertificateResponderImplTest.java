@@ -26,6 +26,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -42,6 +43,7 @@ import se.inera.intyg.common.support.integration.module.exception.CertificateRev
 import se.inera.intyg.common.support.integration.module.exception.InvalidCertificateException;
 import se.inera.intyg.common.support.model.CertificateState;
 import se.inera.intyg.intygstjanst.application.certificate.service.CertificateService;
+import se.inera.intyg.intygstjanst.application.certificate.service.RevocationForwardingPolicy;
 import se.inera.intyg.intygstjanst.application.recipient.Recipient;
 import se.inera.intyg.intygstjanst.application.recipient.RecipientBuilder;
 import se.inera.intyg.intygstjanst.application.recipient.RecipientService;
@@ -75,9 +77,11 @@ class RevokeCertificateResponderImplTest {
   private HashUtility hashUtility =
       new HashUtility(
           new AppProperties(
-              null, null, null, null, null, null, new AppProperties.Security("salt"), null));
+              null, null, null, null, null, null, new AppProperties.Security("salt"), null, null));
 
   @Mock private SoapIntegrationService soapIntegrationService;
+
+  @Mock private RevocationForwardingPolicy revocationForwardingPolicy;
 
   @InjectMocks private RevokeCertificateResponderImpl revokeCertificateResponder;
 
@@ -128,6 +132,34 @@ class RevokeCertificateResponderImplTest {
     verify(monitoringService, times(1))
         .logCertificateRevoked(eq(certificateId), or(isNull(), anyString()), any());
     verify(soapIntegrationService, times(2)).revokeCertificate(eq(logicalAddress), any());
+  }
+
+  @Test
+  void shouldNotForwardRevocationWhenForwardingIsSuppressed() throws Exception {
+    final String certificateId = "certificateId";
+    final Certificate certificate =
+        createCertificate(
+            certificateId,
+            new CertificateStateHistoryEntry("target1", CertificateState.SENT, null));
+    certificate.setType("fk7263");
+    certificate.setTypeVersion("1.0");
+
+    when(certificateService.revokeCertificate(any(), eq(certificateId))).thenReturn(certificate);
+    when(revocationForwardingPolicy.isForwardingSuppressed("fk7263", "1.0")).thenReturn(true);
+
+    RevokeCertificateType request = new RevokeCertificateType();
+    request.setIntygsId(new IntygId());
+    request.getIntygsId().setExtension(certificateId);
+    request.setPatientPersonId(new PersonId());
+    request.getPatientPersonId().setExtension("19121212-1212");
+
+    RevokeCertificateResponseType resp =
+        revokeCertificateResponder.revokeCertificate("initial logical address", request);
+
+    assertEquals(ResultCodeType.OK, resp.getResult().getResultCode());
+    verify(soapIntegrationService, never()).revokeCertificate(anyString(), any());
+    verify(certificateService, times(1)).revokeCertificateForStatistics(certificate);
+    verify(sjukfallCertificateService, times(1)).revoked(certificate);
   }
 
   @Test

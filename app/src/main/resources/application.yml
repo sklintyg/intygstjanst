@@ -27,6 +27,7 @@ app:
     statistics-queue: certificate.queue
     internal-notification-queue: internal.notification.queue
     certificate-event-queue: intygstjanst.certificate.event.queue
+    certificate-event-dlq: DLQ.${app.jms.certificate-event-queue}
     statistics-enabled: true
 
   integration:
@@ -66,6 +67,11 @@ app:
 
   erase:
     page-size: 1000
+
+  revocation:
+    not-forwarded:
+      - type: fk7263
+      - type: db
 
 db:
   port: 3306
@@ -113,14 +119,14 @@ spring:
     change-log: classpath:changelog/changelog.xml
 
   activemq:
-    broker-url: "tcp://localhost:61616?jms.nonBlockingRedelivery=true&jms.redeliveryPolicy.maximumRedeliveries=3&jms.redeliveryPolicy.maximumRedeliveryDelay=6000&jms.redeliveryPolicy.initialRedeliveryDelay=4000&jms.redeliveryPolicy.useExponentialBackOff=true&jms.redeliveryPolicy.backOffMultiplier=2"
+    non-blocking-redelivery: true
     pool:
       enabled: false
 
   jms:
     listener:
       auto-startup: true
-      min-concurrency: 3
+      min-concurrency: 1
       max-concurrency: 10
     cache:
       enabled: true
